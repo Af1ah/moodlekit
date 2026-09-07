@@ -111,6 +111,13 @@ _doctor_site() {
     init_logging "doctor-${slug}"
     acquire_lock "site-${slug}"
     state_operation_start "doctor-fix" "${slug}" '{}'
+    local runtime_ok=1
+    if resolve_site_php_runtime "${slug}" "${MOODLE_DIR}" "${MOODLE_VERSION:-}" "${PHP_VERSION:-}"; then
+        info "Runtime PHP: ${SITE_PHP_VERSION} | FPM: ${SITE_FPM_SERVICE} | Pool: ${SITE_FPM_POOL_CONF}"
+    else
+        runtime_ok=0
+        warn "Could not resolve a usable PHP-FPM runtime for '${slug}'. Doctor will mark PHP/FPM/Redis checks for repair."
+    fi
     
     section "Moodle Doctor — Audit & Diagnostics: ${slug}"
     info "URL: https://${DOMAIN:-$slug} | Directory: ${MOODLE_DIR}"
@@ -162,15 +169,14 @@ _doctor_site() {
     esac
     
     # 4. Check PHP limits
-    local target_php="${PHP_VERSION:-}"
-    [[ -z "${target_php}" ]] && target_php="$(get_installed_php_version)"
-    local php_ini="/etc/php/${target_php}/fpm/php.ini"
+    local target_php="${SITE_PHP_VERSION:-${PHP_VERSION:-}}"
+    local php_ini="$(php_etc_dir)/${target_php}/fpm/php.ini"
     local m_vars=0
-    if [[ -f "${php_ini}" ]]; then
+    if [[ "${runtime_ok}" -eq 1 && -f "${php_ini}" ]]; then
         m_vars=$(grep -E '^max_input_vars\s*=' "${php_ini}" | awk -F'=' '{print $2}' | tr -d ' ' || echo "0")
     fi
-    local fpm_pool="${FPM_POOL_CONF:-/etc/php/${target_php}/fpm/pool.d/${slug}.conf}"
-    [[ ! -f "${fpm_pool}" && -f "/etc/php/${target_php}/fpm/pool.d/moodle_${slug}.conf" ]] && fpm_pool="/etc/php/${target_php}/fpm/pool.d/moodle_${slug}.conf"
+    local fpm_pool="${SITE_FPM_POOL_CONF:-${FPM_POOL_CONF:-}}"
+    [[ -n "${fpm_pool}" ]] || fpm_pool="$(detect_fpm_pool_conf "${slug}" "${target_php}" 2>/dev/null || true)"
     if [[ -f "${fpm_pool}" ]]; then
         local pool_mvars
         pool_mvars="$(grep -E 'max_input_vars' "${fpm_pool}" 2>/dev/null | awk -F'=' '{print $2}' | tr -d ' ' || echo "0")"
@@ -185,7 +191,7 @@ _doctor_site() {
     if [[ "${redis_installed}" -eq 1 ]] && [[ "$(redis-cli ping 2>/dev/null || true)" == "PONG" ]]; then
         redis_service_ok=1
     fi
-    if "/usr/bin/php${target_php}" -m 2>/dev/null | grep -qi '^redis$'; then
+    if [[ "${runtime_ok}" -eq 1 ]] && "${SITE_PHP_CLI}" -m 2>/dev/null | grep -qi '^redis$'; then
         redis_php_ok=1
     fi
     local site_config
@@ -201,9 +207,11 @@ _doctor_site() {
     
     # 5. Check PHP-FPM
     local fpm_sock
-    fpm_sock="$(detect_fpm_socket "${slug}" "${target_php}")"
+    fpm_sock="${SITE_FPM_SOCK:-}"
+    [[ -n "${fpm_sock}" ]] || fpm_sock="$(detect_fpm_socket "${slug}" "${target_php}")"
     if [[ ! -f "${fpm_pool}" || ! -S "${fpm_sock}" ]] || \
-       ! systemctl is-active --quiet "php${target_php}-fpm" 2>/dev/null; then
+       [[ "${runtime_ok}" -ne 1 ]] || \
+       ! systemctl is-active --quiet "${SITE_FPM_SERVICE:-php${target_php}-fpm}" 2>/dev/null; then
         audit_fpm_ok=0
     fi
     local configured_workers=0 live_workers=0 saturation_events=0 recent_503=0
@@ -501,8 +509,9 @@ _fix_database() {
 _fix_php() {
     local slug="$1"
     step 1 1 "Tuning PHP Limits for Moodle"
-    local target_php="${PHP_VERSION:-8.3}"
-    for ini_file in "/etc/php/${target_php}/cli/php.ini" "/etc/php/${target_php}/fpm/php.ini"; do
+    resolve_site_php_runtime "${slug}" "${MOODLE_DIR}" "${MOODLE_VERSION:-}" "${PHP_VERSION:-}" || return 1
+    local target_php="${SITE_PHP_VERSION}"
+    for ini_file in "$(php_etc_dir)/${target_php}/cli/php.ini" "$(php_etc_dir)/${target_php}/fpm/php.ini"; do
         if [[ -f "${ini_file}" ]]; then
             sed -i 's/^;\?max_input_vars\s*=.*/max_input_vars = 10000/' "${ini_file}"
             sed -i 's/^;\?memory_limit\s*=.*/memory_limit = 512M/' "${ini_file}"
@@ -517,12 +526,10 @@ _fix_php() {
 _fix_fpm() {
     local slug="$1"
     step 1 1 "Rebuilding & Reloading PHP-FPM Pool"
-    local target_php="${PHP_VERSION:-}"
-    [[ -z "${target_php}" ]] && target_php="$(get_installed_php_version)"
-    local fpm_sock
-    fpm_sock="$(detect_fpm_socket "${slug}" "${target_php}")"
-    local pool_conf="${FPM_POOL_CONF:-/etc/php/${target_php}/fpm/pool.d/${slug}.conf}"
-    [[ ! -f "${pool_conf}" && -f "/etc/php/${target_php}/fpm/pool.d/moodle_${slug}.conf" ]] && pool_conf="/etc/php/${target_php}/fpm/pool.d/moodle_${slug}.conf"
+    resolve_site_php_runtime "${slug}" "${MOODLE_DIR}" "${MOODLE_VERSION:-}" "${PHP_VERSION:-}" || return 1
+    local target_php="${SITE_PHP_VERSION}"
+    local fpm_sock="${SITE_FPM_SOCK}"
+    local pool_conf="${SITE_FPM_POOL_CONF}"
     
     local managed_sites
     managed_sites="$(list_site_slugs | awk 'NF {count++} END {print count+0}')"
@@ -550,10 +557,9 @@ _fix_fpm() {
 _fix_nginx() {
     local slug="$1"
     step 1 1 "Verifying Nginx Virtual Host & Reloading"
-    local target_php="${PHP_VERSION:-}"
-    [[ -z "${target_php}" ]] && target_php="$(get_installed_php_version)"
-    local fpm_sock
-    fpm_sock="$(detect_fpm_socket "${slug}" "${target_php}")"
+    resolve_site_php_runtime "${slug}" "${MOODLE_DIR}" "${MOODLE_VERSION:-}" "${PHP_VERSION:-}" || return 1
+    local target_php="${SITE_PHP_VERSION}"
+    local fpm_sock="${SITE_FPM_SOCK}"
     local nginx_conf="${NGINX_CONF:-/etc/nginx/sites-available/moodle-${slug}}"
     local nginx_link="/etc/nginx/sites-enabled/moodle-${slug}"
     
@@ -591,8 +597,8 @@ _fix_nginx() {
 _fix_cron() {
     local slug="$1"
     step 1 1 "Configuring Cron Job & Clearing Stalled Tasks"
-    local target_php="${PHP_VERSION:-}"
-    [[ -z "${target_php}" ]] && target_php="$(get_installed_php_version)"
+    resolve_site_php_runtime "${slug}" "${MOODLE_DIR}" "${MOODLE_VERSION:-}" "${PHP_VERSION:-}" || return 1
+    local php_cli="${SITE_PHP_CLI}"
     local cron_file="/etc/cron.d/moodle-${slug}"
     local admin_cli
     admin_cli="$(find_moodle_admin_cli "${MOODLE_DIR}")"
@@ -606,7 +612,7 @@ _fix_cron() {
 # MoodleKit cron — ${slug}
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
-* * * * * www-data flock -n /tmp/moodle-${slug}.lock /usr/bin/php${target_php} ${admin_cli}/cron.php >> /var/log/moodlekit/${slug}-cron.log 2>&1
+* * * * * www-data flock -n /tmp/moodle-${slug}.lock ${php_cli} ${admin_cli}/cron.php >> /var/log/moodlekit/${slug}-cron.log 2>&1
 CRONF
         chmod 644 "${cron_file}"
         ok "Cron job installed at ${cron_file}"
@@ -616,12 +622,13 @@ CRONF
 _fix_cache() {
     local slug="$1"
     step 1 1 "Purging Caches & Disabling Maintenance Mode"
-    local target_php="${PHP_VERSION:-8.3}"
+    resolve_site_php_runtime "${slug}" "${MOODLE_DIR}" "${MOODLE_VERSION:-}" "${PHP_VERSION:-}" || return 1
+    local php_cli="${SITE_PHP_CLI}"
     local admin_cli
     admin_cli="$(find_moodle_admin_cli "${MOODLE_DIR}")"
     
     if [[ -f "${admin_cli}/purge_caches.php" ]]; then
-        if ! sudo -u www-data "/usr/bin/php${target_php}" "${admin_cli}/purge_caches.php" >> "${_LOG_FILE}" 2>&1; then
+        if ! sudo -u www-data "${php_cli}" "${admin_cli}/purge_caches.php" >> "${_LOG_FILE}" 2>&1; then
             err "Moodle cache purge failed."
             return 1
         fi
@@ -632,7 +639,7 @@ _fix_cache() {
     fi
     
     if [[ -f "${admin_cli}/maintenance.php" ]]; then
-        if ! sudo -u www-data "/usr/bin/php${target_php}" "${admin_cli}/maintenance.php" --disable >> "${_LOG_FILE}" 2>&1; then
+        if ! sudo -u www-data "${php_cli}" "${admin_cli}/maintenance.php" --disable >> "${_LOG_FILE}" 2>&1; then
             err "Could not disable Moodle maintenance mode."
             return 1
         fi
@@ -643,8 +650,9 @@ _fix_cache() {
 _fix_redis() {
     local slug="$1"
     step 1 1 "Detecting & Repairing Redis Integration"
-    local target_php="${PHP_VERSION:-}"
-    [[ -z "${target_php}" ]] && target_php="$(get_installed_php_version)"
+    resolve_site_php_runtime "${slug}" "${MOODLE_DIR}" "${MOODLE_VERSION:-}" "${PHP_VERSION:-}" || return 1
+    local target_php="${SITE_PHP_VERSION}"
+    local php_cli="${SITE_PHP_CLI}"
     local config_file
     config_file="$(find_moodle_config_file "${MOODLE_DIR}")"
     local redis_expected=0
@@ -673,12 +681,12 @@ _fix_redis() {
         return 1
     }
 
-    if ! "/usr/bin/php${target_php}" -m 2>/dev/null | grep -qi '^redis$'; then
+    if ! "${php_cli}" -m 2>/dev/null | grep -qi '^redis$'; then
         warn "PHP ${target_php} Redis extension is missing; installing php${target_php}-redis."
         DEBIAN_FRONTEND=noninteractive apt-get install -y "php${target_php}-redis" >> "${_LOG_FILE}" 2>&1
         reload_fpm "${target_php}"
     fi
-    "/usr/bin/php${target_php}" -m 2>/dev/null | grep -qi '^redis$' || {
+    "${php_cli}" -m 2>/dev/null | grep -qi '^redis$' || {
         err "PHP ${target_php} Redis extension is still unavailable after repair."
         return 1
     }
@@ -798,8 +806,9 @@ _doctor_standalone() {
                 find "${dataroot}" -type f -exec chmod 660 {} +
             fi
             
-            local php_bin
-            php_bin="$(command -v php8.4 || command -v php8.3 || command -v php || echo "")"
+            local php_ver php_bin
+            php_ver="$(detect_site_php_version "$(basename "${moodle_dir}")" "${moodle_dir}" "${PHP_VERSION:-}" 2>/dev/null || true)"
+            php_bin="$(php_cli_path "${php_ver}" 2>/dev/null || command -v php || echo "")"
             if [[ -n "${php_bin}" && -f "${admin_cli}/purge_caches.php" ]]; then
                 sudo -u www-data "${php_bin}" "${admin_cli}/purge_caches.php" >/dev/null 2>&1 || true
             fi
@@ -811,8 +820,9 @@ _doctor_standalone() {
             ok "Permissions set"
             ;;
         *"Purge Moodle Caches"*)
-            local php_bin
-            php_bin="$(command -v php8.4 || command -v php8.3 || command -v php || echo "")"
+            local php_ver php_bin
+            php_ver="$(detect_site_php_version "$(basename "${moodle_dir}")" "${moodle_dir}" "${PHP_VERSION:-}" 2>/dev/null || true)"
+            php_bin="$(php_cli_path "${php_ver}" 2>/dev/null || command -v php || echo "")"
             if [[ -n "${php_bin}" && -f "${admin_cli}/purge_caches.php" ]]; then
                 sudo -u www-data "${php_bin}" "${admin_cli}/purge_caches.php"
                 ok "Caches purged"
@@ -847,15 +857,19 @@ _doctor_server_stack() {
         fi
     done
     
-    for pver in 8.4 8.3 8.2 8.1; do
-        if command -v "php${pver}" &>/dev/null; then
-            if systemctl is-enabled --quiet "php${pver}-fpm" 2>/dev/null; then
-                if ! systemctl is-active --quiet "php${pver}-fpm" 2>/dev/null; then
-                    warn "PHP-FPM ${pver} is inactive. Restarting..."
-                    systemctl restart "php${pver}-fpm" 2>/dev/null || true
-                else
-                    ok "PHP-FPM ${pver} is active and running"
-                fi
+    local php_root pdir pver fpm_service
+    php_root="$(php_etc_dir)"
+    for pdir in "${php_root}"/*/fpm; do
+        [[ -d "${pdir}" ]] || continue
+        pver="$(_php_version_from_path "${pdir}")"
+        valid_php_version "${pver}" || continue
+        fpm_service="$(php_fpm_service "${pver}")"
+        if systemctl is-enabled --quiet "${fpm_service}" 2>/dev/null; then
+            if ! systemctl is-active --quiet "${fpm_service}" 2>/dev/null; then
+                warn "PHP-FPM ${pver} is inactive. Restarting..."
+                systemctl restart "${fpm_service}" 2>/dev/null || true
+            else
+                ok "PHP-FPM ${pver} is active and running"
             fi
         fi
     done
@@ -941,7 +955,9 @@ cmd_adopt() {
     is_m5="$(detect_is_moodle5 "${path}")"
     
     # Detect PHP version
-    local php_ver="${PHP_VERSION:-8.3}"
+    local php_ver
+    php_ver="$(detect_site_php_version "${slug}" "${path}" "${PHP_VERSION:-}" 2>/dev/null || true)"
+    [[ -n "${php_ver}" ]] || php_ver="$(get_installed_php_version)"
     
     # Build site data JSON
     local site_json

@@ -487,19 +487,204 @@ get_installed_php_version() {
     echo "8.4"
 }
 
+php_etc_dir() {
+    echo "${MOODLEKIT_PHP_ETC_DIR:-/etc/php}"
+}
+
+php_run_dir() {
+    echo "${MOODLEKIT_PHP_RUN_DIR:-/run/php}"
+}
+
+valid_php_version() {
+    [[ "${1:-}" =~ ^[0-9]+\.[0-9]+$ ]]
+}
+
+php_cli_path() {
+    local php_ver="$1"
+    valid_php_version "${php_ver}" || return 1
+    if [[ -x "/usr/bin/php${php_ver}" ]]; then
+        echo "/usr/bin/php${php_ver}"
+        return 0
+    fi
+    command -v "php${php_ver}" 2>/dev/null
+}
+
+php_fpm_bin() {
+    local php_ver="$1"
+    valid_php_version "${php_ver}" || return 1
+    command -v "php-fpm${php_ver}" 2>/dev/null
+}
+
+php_fpm_service() {
+    local php_ver="$1"
+    valid_php_version "${php_ver}" || return 1
+    echo "php${php_ver}-fpm"
+}
+
+php_fpm_pool_dir() {
+    local php_ver="$1"
+    valid_php_version "${php_ver}" || return 1
+    echo "$(php_etc_dir)/${php_ver}/fpm/pool.d"
+}
+
+php_fpm_service_available() {
+    local php_ver="$1"
+    valid_php_version "${php_ver}" || return 1
+    if command -v systemctl &>/dev/null && \
+       systemctl list-unit-files "php${php_ver}-fpm.service" --no-legend 2>/dev/null | grep -q .; then
+        return 0
+    fi
+    php_fpm_bin "${php_ver}" >/dev/null 2>&1
+}
+
+php_fpm_available() {
+    local php_ver="$1"
+    local pool_dir
+    pool_dir="$(php_fpm_pool_dir "${php_ver}")" || return 1
+    [[ -d "${pool_dir}" ]] || return 1
+    php_fpm_service_available "${php_ver}"
+}
+
+_php_version_from_path() {
+    echo "${1:-}" | grep -oE '/[0-9]+\.[0-9]+/fpm/|/php/[0-9]+\.[0-9]+/|php[0-9]+\.[0-9]+-fpm' | head -1 | grep -oE '[0-9]+\.[0-9]+' || true
+}
+
+detect_fpm_pool_conf() {
+    local slug="$1"
+    local php_ver="${2:-}"
+    local php_root
+    php_root="$(php_etc_dir)"
+    local -a patterns=()
+    if [[ -n "${php_ver}" ]]; then
+        patterns+=(
+            "${php_root}/${php_ver}/fpm/pool.d/${slug}.conf"
+            "${php_root}/${php_ver}/fpm/pool.d/moodle_${slug}.conf"
+        )
+    fi
+    patterns+=(
+        "${php_root}"/*/fpm/pool.d/"${slug}.conf"
+        "${php_root}"/*/fpm/pool.d/"moodle_${slug}.conf"
+        "${php_root}"/*/fpm/pool.d/*"${slug}"*.conf
+    )
+
+    local pattern pool_conf
+    for pattern in "${patterns[@]}"; do
+        for pool_conf in ${pattern}; do
+            [[ -f "${pool_conf}" ]] || continue
+            echo "${pool_conf}"
+            return 0
+        done
+    done
+    return 1
+}
+
+detect_site_php_version() {
+    local slug="$1"
+    local moodle_dir="${2:-}"
+    local preferred="${3:-${PHP_VERSION:-}}"
+    local php_root run_root cfg_file version path
+    php_root="$(php_etc_dir)"
+    run_root="$(php_run_dir)"
+
+    if [[ -n "${FPM_POOL_CONF:-}" && -f "${FPM_POOL_CONF}" ]]; then
+        version="$(_php_version_from_path "${FPM_POOL_CONF}")"
+        [[ -n "${version}" ]] && echo "${version}" && return 0
+    fi
+
+    path="$(detect_fpm_pool_conf "${slug}" "${preferred}" 2>/dev/null || true)"
+    version="$(_php_version_from_path "${path}")"
+    [[ -n "${version}" ]] && echo "${version}" && return 0
+
+    for path in \
+        "${run_root}"/php*-fpm-"${slug}.sock" \
+        "${run_root}"/php*-fpm-moodle_"${slug}.sock"; do
+        [[ -e "${path}" ]] || continue
+        version="$(_php_version_from_path "${path}")"
+        [[ -n "${version}" ]] && echo "${version}" && return 0
+    done
+
+    cfg_file="$(find_moodle_config_file "${moodle_dir:-${MOODLE_DIR:-}}" 2>/dev/null || true)"
+    if [[ -n "${cfg_file}" && -f "${cfg_file}" ]]; then
+        version="$(grep -E '\$CFG->pathtophp' "${cfg_file}" 2>/dev/null | grep -oE 'php[0-9]+\.[0-9]+' | head -1 | grep -oE '[0-9]+\.[0-9]+' || true)"
+        [[ -n "${version}" ]] && echo "${version}" && return 0
+    fi
+
+    if valid_php_version "${preferred}" && { php_cli_path "${preferred}" >/dev/null 2>&1 || [[ -d "${php_root}/${preferred}" ]]; }; then
+        echo "${preferred}"
+        return 0
+    fi
+
+    version="$(get_installed_php_version)"
+    [[ -n "${version}" ]] && echo "${version}" && return 0
+    return 1
+}
+
+resolve_site_php_runtime() {
+    local slug="$1"
+    local moodle_dir="${2:-${MOODLE_DIR:-}}"
+    local moodle_version="${3:-${MOODLE_VERSION:-}}"
+    local preferred="${4:-${PHP_VERSION:-}}"
+    local php_ver cli pool_dir pool_conf fpm_sock
+
+    php_ver="$(detect_site_php_version "${slug}" "${moodle_dir}" "${preferred}" 2>/dev/null || true)"
+    if ! valid_php_version "${php_ver}"; then
+        err "Could not detect a PHP version for site '${slug}'."
+        return 1
+    fi
+    if type validate_php_moodle_compat &>/dev/null && [[ -n "${moodle_version}" ]]; then
+        validate_php_moodle_compat "${php_ver}" "${moodle_version}" || return 1
+    fi
+
+    cli="$(php_cli_path "${php_ver}" 2>/dev/null || true)"
+    [[ -n "${cli}" && -x "${cli}" ]] || {
+        err "PHP CLI for ${php_ver} is not installed."
+        err "Expected /usr/bin/php${php_ver} or php${php_ver} in PATH."
+        return 1
+    }
+
+    pool_dir="$(php_fpm_pool_dir "${php_ver}")"
+    if [[ ! -d "${pool_dir}" ]]; then
+        err "PHP-FPM ${php_ver} is not installed or its pool directory is missing."
+        err "Expected: ${pool_dir}"
+        return 1
+    fi
+    if ! php_fpm_service_available "${php_ver}"; then
+        err "PHP-FPM service php${php_ver}-fpm.service was not found."
+        err "Install php${php_ver}-fpm or re-run 'moodlekit bootstrap'."
+        return 1
+    fi
+
+    pool_conf="$(detect_fpm_pool_conf "${slug}" "${php_ver}" 2>/dev/null || true)"
+    [[ -n "${pool_conf}" ]] || pool_conf="${pool_dir}/${slug}.conf"
+    fpm_sock="$(detect_fpm_socket "${slug}" "${php_ver}")"
+
+    export PHP_VERSION="${php_ver}"
+    export SITE_PHP_VERSION="${php_ver}"
+    export SITE_PHP_CLI="${cli}"
+    export SITE_FPM_SERVICE="php${php_ver}-fpm"
+    export SITE_FPM_POOL_DIR="${pool_dir}"
+    export SITE_FPM_POOL_CONF="${pool_conf}"
+    export SITE_FPM_SOCK="${fpm_sock}"
+    export FPM_POOL_CONF="${pool_conf}"
+    export FPM_SOCK="${fpm_sock}"
+}
+
 # Dynamically detects the exact PHP-FPM socket path for a site on the filesystem
 detect_fpm_socket() {
     local slug="$1"
     local php_ver="${2:-}"
     [[ -z "${php_ver}" ]] && php_ver="$(get_installed_php_version)"
+    local run_root php_root
+    run_root="$(php_run_dir)"
+    php_root="$(php_etc_dir)"
 
     # 1. Check for active socket in /run/php matching this site
     local candidate_sock
     for candidate_sock in \
-        "/run/php/php${php_ver}-fpm-${slug}.sock" \
-        "/run/php/php${php_ver}-fpm-moodle_${slug}.sock" \
-        "/run/php/php*-fpm-${slug}.sock" \
-        "/run/php/php*-fpm-moodle_${slug}.sock"; do
+        "${run_root}/php${php_ver}-fpm-${slug}.sock" \
+        "${run_root}/php${php_ver}-fpm-moodle_${slug}.sock" \
+        "${run_root}/php*-fpm-${slug}.sock" \
+        "${run_root}/php*-fpm-moodle_${slug}.sock"; do
         for s in ${candidate_sock}; do
             if [[ -S "${s}" || -e "${s}" ]]; then
                 echo "${s}"
@@ -511,9 +696,9 @@ detect_fpm_socket() {
     # 2. Check pool configuration files in /etc/php/*/fpm/pool.d/
     local pool_conf
     for pool_conf in \
-        "/etc/php/${php_ver}/fpm/pool.d/${slug}.conf" \
-        "/etc/php/${php_ver}/fpm/pool.d/moodle_${slug}.conf" \
-        /etc/php/*/fpm/pool.d/*"${slug}"*.conf; do
+        "${php_root}/${php_ver}/fpm/pool.d/${slug}.conf" \
+        "${php_root}/${php_ver}/fpm/pool.d/moodle_${slug}.conf" \
+        "${php_root}"/*/fpm/pool.d/*"${slug}"*.conf; do
         if [[ -f "${pool_conf}" ]]; then
             local listen_val
             listen_val="$(grep -E '^\s*listen\s*=' "${pool_conf}" 2>/dev/null | head -1 | cut -d'=' -f2 | tr -d ' ' || true)"
@@ -528,7 +713,7 @@ detect_fpm_socket() {
     # dedicated pool, and two FPM pools cannot listen on the same Unix socket.
     # Existing tenant sockets/configs were resolved above; a new tenant uses
     # the canonical slug-specific address below.
-    echo "/run/php/php${php_ver}-fpm-${slug}.sock"
+    echo "${run_root}/php${php_ver}-fpm-${slug}.sock"
 }
 
 # Dynamically detects whether a cron job is configured for a Moodle site
@@ -670,12 +855,13 @@ load_site_conf() {
             export DB_USER="${cfg_dbuser}"
             export DB_PASS="${cfg_dbpass}"
             export DB_PREFIX="${cfg_prefix:-mdl_}"
-            export PHP_VERSION="${PHP_VERSION:-8.4}"
             export MOODLE_VERSION="$(detect_moodle_version_string "${mdir}")"
             export IS_MOODLE5="$(detect_is_moodle5 "${mdir}")"
             export SITE_TYPE="standalone"
+            export PHP_VERSION="$(detect_site_php_version "${slug}" "${mdir}" "${PHP_VERSION:-}" 2>/dev/null || true)"
+            [[ -n "${PHP_VERSION}" ]] || export PHP_VERSION="$(get_installed_php_version)"
             export NGINX_CONF="/etc/nginx/sites-available/moodle-${slug}"
-            export FPM_POOL_CONF="/etc/php/${PHP_VERSION}/fpm/pool.d/moodle_${slug}.conf"
+            export FPM_POOL_CONF="$(php_fpm_pool_dir "${PHP_VERSION}")/moodle_${slug}.conf"
             cache_current_site_state "${slug}"
             return 0
         fi
@@ -697,12 +883,13 @@ load_site_conf() {
     export DB_USER="moodle_${slug}"
     export DB_PASS=""
     export DB_PREFIX="mdl_"
-    export PHP_VERSION="${PHP_VERSION:-8.4}"
+    export PHP_VERSION="$(detect_site_php_version "${slug}" "${MOODLE_DIR}" "${PHP_VERSION:-}" 2>/dev/null || true)"
+    [[ -n "${PHP_VERSION}" ]] || export PHP_VERSION="$(get_installed_php_version)"
     export MOODLE_VERSION="4.5"
     export IS_MOODLE5="0"
     export SITE_TYPE="standalone"
     export NGINX_CONF="/etc/nginx/sites-available/moodle-${slug}"
-    export FPM_POOL_CONF="/etc/php/${PHP_VERSION}/fpm/pool.d/moodle_${slug}.conf"
+    export FPM_POOL_CONF="$(php_fpm_pool_dir "${PHP_VERSION}")/moodle_${slug}.conf"
     return 0
 }
 
@@ -963,7 +1150,7 @@ validate_site_runtime() {
     [[ "${DB_NAME}" =~ ^[a-zA-Z0-9_]+$ ]] || { err "Unsafe database name in site state: ${DB_NAME}"; return 1; }
     [[ "${DB_USER}" =~ ^[a-zA-Z0-9_]+$ ]] || { err "Unsafe database user in site state: ${DB_USER}"; return 1; }
     [[ -d "${MOODLE_DIR}" ]] || { err "Moodle directory does not exist: ${MOODLE_DIR}"; return 1; }
-    [[ -x "/usr/bin/php${PHP_VERSION}" ]] || { err "PHP CLI not found: /usr/bin/php${PHP_VERSION}"; return 1; }
+    php_cli_path "${PHP_VERSION}" >/dev/null 2>&1 || { err "PHP CLI not found for PHP ${PHP_VERSION}."; return 1; }
 }
 
 validate_backup_bundle() {

@@ -92,6 +92,7 @@ _restore_inplace() {
         exit 1
     }
     load_site_conf "${slug}"
+    resolve_site_php_runtime "${slug}" "${MOODLE_DIR}" "${MOODLE_VERSION:-}" "${PHP_VERSION:-}" || return 1
     validate_site_runtime "${slug}"
     acquire_lock "site-${slug}"
     state_operation_start "restore-inplace" "${slug}" "$(jq -nc --arg backup_path "${backup_path}" '{backup_path:$backup_path}')"
@@ -107,6 +108,7 @@ _restore_inplace() {
     warn "This will REPLACE the database and moodledata for '${slug}'."
     info "A verified safety snapshot of the current database, config, and moodledata will be created first."
     confirm_destructive "In-place restore is destructive." "restore-${slug}"
+    local PHP_CLI="${SITE_PHP_CLI}"
     local admin_cli
     admin_cli="$(find_moodle_admin_cli "${MOODLE_DIR}")"
     local dump_file="${backup_path}/database.sql.gz"
@@ -160,7 +162,7 @@ _restore_inplace() {
     # ── Step 4: Purge caches ───────────────────────────────────────────────
     step 5 9 "Purge caches"
     if [[ -f "${admin_cli}/purge_caches.php" ]]; then
-        if sudo -u www-data "/usr/bin/php${PHP_VERSION}" \
+        if sudo -u www-data "${PHP_CLI}" \
             "${admin_cli}/purge_caches.php" >> "${_LOG_FILE}" 2>&1; then
             ok "Caches purged"
         else
@@ -175,7 +177,7 @@ _restore_inplace() {
     if [[ "${bk_moodle_version}" != "${MOODLE_VERSION}" ]]; then
         warn "Version mismatch (backup: ${bk_moodle_version}, current: ${MOODLE_VERSION})"
         info "Running Moodle upgrade..."
-        sudo -u www-data "/usr/bin/php${PHP_VERSION}" \
+        sudo -u www-data "${PHP_CLI}" \
             "${admin_cli}/upgrade.php" --non-interactive 2>&1 | tee -a "${_LOG_FILE}"
     else
         ok "No upgrade needed (same version)"
@@ -366,11 +368,13 @@ _do_fresh_provisioning() {
     local IS_MOODLE5="${bk_is_moodle5}"
     local MOODLE_VERSION="${bk_moodle_version}"
     local PHP_VERSION="${bk_php_version:-${PHP_VERSION}}"
+    local PHP_CLI
+    PHP_CLI="$(php_cli_path "${PHP_VERSION}" 2>/dev/null || true)"
 
     local NGINX_CONF="/etc/nginx/sites-available/moodle-${slug}"
     local FPM_SOCK
     FPM_SOCK="$(detect_fpm_socket "${slug}" "${PHP_VERSION}")"
-    local FPM_POOL_CONF="/etc/php/${PHP_VERSION}/fpm/pool.d/${slug}.conf"
+    local FPM_POOL_CONF="$(php_fpm_pool_dir "${PHP_VERSION}")/${slug}.conf"
     local ADMIN_CLI="${MOODLE_DIR}/admin/cli"
 
     # ── Resume detection ───────────────────────────────────────────────────
@@ -441,9 +445,14 @@ _do_fresh_provisioning() {
     fi
 
     validate_php_moodle_compat "${PHP_VERSION}" "${MOODLE_VERSION}"
-    [[ -x "/usr/bin/php${PHP_VERSION}" ]] || { err "PHP CLI not found: /usr/bin/php${PHP_VERSION}"; return 1; }
-    [[ -d "/etc/php/${PHP_VERSION}/fpm/pool.d" ]] || {
+    [[ -n "${PHP_CLI}" ]] || { err "PHP CLI not found for PHP ${PHP_VERSION}."; return 1; }
+    [[ -d "$(php_fpm_pool_dir "${PHP_VERSION}")" ]] || {
         err "PHP-FPM pool directory missing for PHP ${PHP_VERSION}."
+        err "Run 'moodlekit doctor' or bootstrap PHP ${PHP_VERSION}, then retry."
+        return 1
+    }
+    php_fpm_service_available "${PHP_VERSION}" || {
+        err "PHP-FPM service php${PHP_VERSION}-fpm.service was not found."
         err "Run 'moodlekit doctor' or bootstrap PHP ${PHP_VERSION}, then retry."
         return 1
     }
@@ -757,7 +766,7 @@ HTTPONLY
     step 9 10 "Moodle upgrade"
     ADMIN_CLI="$(find_moodle_admin_cli "${MOODLE_DIR}")"
     if [[ -f "${ADMIN_CLI}/upgrade.php" ]]; then
-        sudo -u www-data "/usr/bin/php${PHP_VERSION}" \
+        sudo -u www-data "${PHP_CLI}" \
             "${ADMIN_CLI}/upgrade.php" --non-interactive 2>&1 | tee -a "${_LOG_FILE}"
     else
         err "Required Moodle upgrade CLI not found: ${ADMIN_CLI}/upgrade.php"

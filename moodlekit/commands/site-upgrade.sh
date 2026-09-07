@@ -25,6 +25,7 @@ cmd_site_upgrade() {
 
     site_exists "${SLUG}" || { err "Site '${SLUG}' not found in MoodleKit encrypted vault."; exit 1; }
     load_site_conf "${SLUG}" 0
+    resolve_site_php_runtime "${SLUG}" "${MOODLE_DIR}" "${MOODLE_VERSION:-}" "${PHP_VERSION:-}" || return 1
     validate_site_runtime "${SLUG}"
 
     init_logging "site-upgrade-${SLUG}"
@@ -108,7 +109,7 @@ cmd_site_upgrade() {
         info "Target: Upgrade from Moodle ${current_real_ver} to Moodle ${TARGET_VER} (${TARGET_BRANCH})"
     fi
 
-    validate_php_moodle_compat "${PHP_VERSION}" "${TARGET_VER}"
+    validate_php_moodle_compat "${SITE_PHP_VERSION}" "${TARGET_VER}"
     check_disk_space "${MOODLE_DIR}" 3
 
     local admin_cli
@@ -277,10 +278,10 @@ cmd_site_upgrade() {
     
     # ── Step 5: Nginx Configuration ──────────────────────────────────────────
     step 5 8 "Verifying Nginx Virtual Host"
-    local active_php="${PHP_VERSION:-}"
-    [[ -z "${active_php}" ]] && active_php="$(get_installed_php_version)"
+    resolve_site_php_runtime "${SLUG}" "${MOODLE_DIR}" "${TARGET_VER}" "${PHP_VERSION:-}" || return 1
+    local active_php="${SITE_PHP_VERSION}"
     local fpm_sock
-    fpm_sock="$(detect_fpm_socket "${SLUG}" "${active_php}")"
+    fpm_sock="${SITE_FPM_SOCK}"
     
     local nginx_conf="${NGINX_CONF:-/etc/nginx/sites-available/moodle-${SLUG}}"
     if [[ -f "${nginx_conf}" && "${IS_SECURITY_PATCH_ONLY}" -eq 1 ]]; then

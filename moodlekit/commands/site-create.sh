@@ -130,6 +130,8 @@ cmd_site_create() {
 
     # PHP version compatibility check
     validate_php_moodle_compat "${PHP_VERSION}" "${MOODLE_VERSION}"
+    local PHP_CLI
+    PHP_CLI="$(php_cli_path "${PHP_VERSION}" 2>/dev/null || true)"
 
     # Moodle 5.x uses public/ structure
     local IS_MOODLE5=0
@@ -145,7 +147,7 @@ cmd_site_create() {
     # FPM socket & pool
     local FPM_SOCK
     FPM_SOCK="$(detect_fpm_socket "${SLUG}" "${PHP_VERSION}")"
-    local FPM_POOL_CONF="/etc/php/${PHP_VERSION}/fpm/pool.d/${SLUG}.conf"
+    local FPM_POOL_CONF="$(php_fpm_pool_dir "${PHP_VERSION}")/${SLUG}.conf"
     local NGINX_CONF="/etc/nginx/sites-available/moodle-${SLUG}"
     local NGINX_ENABLED="/etc/nginx/sites-enabled/moodle-${SLUG}"
 
@@ -176,11 +178,16 @@ cmd_site_create() {
 
     # Moodle's installer requires the XML parser. Repair this bootstrap
     # dependency before creating any site resources rather than failing late.
-    if ! "/usr/bin/php${PHP_VERSION}" -r \
+    if [[ -z "${PHP_CLI}" ]]; then
+        err "PHP CLI for ${PHP_VERSION} is not installed."
+        err "Install php${PHP_VERSION}-cli or re-run 'moodlekit bootstrap' before creating the site."
+        return 1
+    fi
+    if ! "${PHP_CLI}" -r \
         'exit(function_exists("xml_parser_create") ? 0 : 1);' 2>/dev/null; then
         warn "PHP ${PHP_VERSION} XML parser extension is missing; installing it now."
         DEBIAN_FRONTEND=noninteractive apt-get install -y "php${PHP_VERSION}-xml"
-        if ! "/usr/bin/php${PHP_VERSION}" -r \
+        if ! "${PHP_CLI}" -r \
             'exit(function_exists("xml_parser_create") ? 0 : 1);' 2>/dev/null; then
             err "PHP XML parser is still unavailable after installing php${PHP_VERSION}-xml."
             err "Check /etc/php/${PHP_VERSION}/cli/conf.d for the XML module configuration."
@@ -392,13 +399,18 @@ cmd_site_create() {
         fi
     fi
 
-    if [[ ! -d "/etc/php/${PHP_VERSION}/fpm/pool.d" ]]; then
+    if [[ -z "${PHP_CLI}" ]]; then
+        err "PHP CLI for ${PHP_VERSION} is not installed."
+        err "Install php${PHP_VERSION}-cli or re-run 'moodlekit bootstrap' before creating the site."
+        return 1
+    fi
+    if [[ ! -d "$(php_fpm_pool_dir "${PHP_VERSION}")" ]]; then
         err "PHP-FPM ${PHP_VERSION} is not installed or its pool directory is missing."
-        err "Expected: /etc/php/${PHP_VERSION}/fpm/pool.d"
+        err "Expected: $(php_fpm_pool_dir "${PHP_VERSION}")"
         err "Run 'moodlekit doctor' or re-run bootstrap before creating the site."
         return 1
     fi
-    if ! systemctl list-unit-files "php${PHP_VERSION}-fpm.service" --no-legend 2>/dev/null | grep -q .; then
+    if ! php_fpm_service_available "${PHP_VERSION}"; then
         err "PHP-FPM service php${PHP_VERSION}-fpm.service was not found."
         err "Run 'moodlekit doctor' or re-run bootstrap before creating the site."
         return 1
@@ -530,8 +542,8 @@ HTTPONLY
         esac
 
         # Ensure baseline PHP limits meet Moodle's strict requirements automatically
-        local php_ini_cli="/etc/php/${PHP_VERSION}/cli/php.ini"
-        local php_ini_fpm="/etc/php/${PHP_VERSION}/fpm/php.ini"
+        local php_ini_cli="$(php_etc_dir)/${PHP_VERSION}/cli/php.ini"
+        local php_ini_fpm="$(php_etc_dir)/${PHP_VERSION}/fpm/php.ini"
         for ini_file in "${php_ini_cli}" "${php_ini_fpm}"; do
             if [[ -f "${ini_file}" ]]; then
                 sed -i 's/^;\?max_input_vars\s*=.*/max_input_vars = 10000/' "${ini_file}"
@@ -550,7 +562,7 @@ HTTPONLY
         set +e
         # Start from a directory www-data can traverse. Invoking MoodleKit from
         # /root would otherwise make Moodle's attempt to restore cwd emit EACCES.
-        ( cd "${MOODLE_DIR}" && sudo -u www-data "/usr/bin/php${PHP_VERSION}" "${installer}" \
+        ( cd "${MOODLE_DIR}" && sudo -u www-data "${PHP_CLI}" "${installer}" \
             --chmod=02777 \
             --lang=en \
             --wwwroot="https://${DOMAIN}" \
@@ -627,7 +639,7 @@ HTTPONLY
 \$CFG->xsendfilealiases = ['/dataroot/' => \$CFG->dataroot];
 \$CFG->sslproxy         = false;
 \$CFG->cronclionly      = true;
-\$CFG->pathtophp        = '/usr/bin/php${PHP_VERSION}';
+\$CFG->pathtophp        = '${PHP_CLI}';
 $([ "${IS_MOODLE5}" -eq 1 ] && echo "\$CFG->routerconfigured = true;")
 ${cache_config}
 CONFADD
@@ -649,7 +661,7 @@ CONFADD
     ok "config.php patched"
 
     # Purge caches after config change
-    sudo -u www-data "/usr/bin/php${PHP_VERSION}" \
+    sudo -u www-data "${PHP_CLI}" \
         "${ADMIN_CLI}/purge_caches.php" 2>&1 | tee -a "${_LOG_FILE}" || true
 
     # MUC Redis setup — create store instance programmatically
@@ -835,6 +847,9 @@ _configure_muc_redis() {
     local slug="$1"
     local moodle_dir="$2"
     local is_moodle5="${3:-0}"
+    local php_cli="${PHP_CLI:-}"
+    [[ -n "${php_cli}" ]] || php_cli="$(php_cli_path "${PHP_VERSION}" 2>/dev/null || true)"
+    [[ -n "${php_cli}" ]] || { err "PHP CLI not found for PHP ${PHP_VERSION}."; return 1; }
 
     # Create a temporary PHP script to set up Redis MUC store
     local muc_script
@@ -883,7 +898,7 @@ MUCPHP
     chmod 640 "${muc_script}"
 
     set +e
-    sudo -u www-data "/usr/bin/php${PHP_VERSION}" "${muc_script}" 2>&1 \
+    sudo -u www-data "${php_cli}" "${muc_script}" 2>&1 \
         | tee -a "${_LOG_FILE}"
     local muc_exit="${PIPESTATUS[0]}"
     set -e
@@ -904,10 +919,13 @@ MUCPHP
 _configure_task_processing() {
     local admin_cli="$1"
     local task_cfg="${admin_cli}/../tool/task/cli/schedule_task.php"
+    local php_cli="${PHP_CLI:-}"
+    [[ -n "${php_cli}" ]] || php_cli="$(php_cli_path "${PHP_VERSION}" 2>/dev/null || true)"
+    [[ -n "${php_cli}" ]] || { err "PHP CLI not found for PHP ${PHP_VERSION}."; return 1; }
 
     if [[ -f "${task_cfg}" ]]; then
         # Set cron keepalive to 0 (don't run indefinitely — each cron run exits)
-        sudo -u www-data "/usr/bin/php${PHP_VERSION}" "${admin_cli}/cfg.php" \
+        sudo -u www-data "${php_cli}" "${admin_cli}/cfg.php" \
             --name=task_keepalive --set=0 2>&1 | tee -a "${_LOG_FILE}" || true
         ok "Task processing configured"
     fi

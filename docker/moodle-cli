@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+command="${1:?Use install, upgrade, maintenance, cron, or purge-caches}"
+shift
+
+case "$command" in
+    install) script=install_database.php ;;
+    upgrade) script=upgrade.php ;;
+    maintenance) script=maintenance.php ;;
+    cron) script=cron.php ;;
+    purge-caches) script=purge_caches.php ;;
+    *) echo "Unknown Moodle CLI command: $command" >&2; exit 2 ;;
+esac
+
+exec 9>/var/moodledata/.moodle-cli.lock
+if [[ "$command" == cron ]]; then
+    flock -n 9 || exit 0
+    [[ ! -e /var/moodledata/climaintenance.html ]] || exit 0
+else
+    flock 9
+fi
+exec gosu www-data php "/opt/moodle/admin/cli/$script" "$@"

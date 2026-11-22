@@ -1,0 +1,48 @@
+services:
+  moodle:
+    build:
+      context: .
+      args:
+        MOODLE_TAG: ${MOODLE_TAG:-v5.3.1}
+    restart: unless-stopped
+    stop_grace_period: 70s
+    ports:
+      - "127.0.0.1:${MOODLE_HTTP_PORT:?Set a unique loopback port}:8080"
+    environment:
+      MOODLE_URL: ${MOODLE_URL:?Set the site URL}
+      MOODLE_DB_TYPE: ${MOODLE_DB_TYPE:-mariadb}
+      MOODLE_DB_HOST: ${MOODLE_DB_HOST:?Set the private database host}
+      MOODLE_DB_PORT: ${MOODLE_DB_PORT:-}
+      MOODLE_DB_NAME: ${MOODLE_DB_NAME:?Set the database name}
+      MOODLE_DB_USER: ${MOODLE_DB_USER:?Set the database user}
+      MOODLE_DB_PASSWORD: ${MOODLE_DB_PASSWORD:?Set the database password}
+      MOODLE_DB_PREFIX: ${MOODLE_DB_PREFIX:-mdl_}
+      MOODLE_REDIS_HOST: ${MOODLE_REDIS_HOST:-}
+      MOODLE_REDIS_PORT: ${MOODLE_REDIS_PORT:-6379}
+      MOODLE_REDIS_PASSWORD: ${MOODLE_REDIS_PASSWORD:-}
+      PHP_FPM_MAX_CHILDREN: ${PHP_FPM_MAX_CHILDREN:-8}
+    volumes:
+      - moodledata:/var/moodledata
+      - blocks:/opt/moodle/public/blocks
+      - local:/opt/moodle/public/local
+    networks:
+      - default
+      - database
+    mem_limit: ${MOODLE_MEMORY_LIMIT:-2g}
+    cpus: "${MOODLE_CPU_LIMIT:-2.0}"
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/php/moodle.sock && curl -fsS http://127.0.0.1:8080/_health >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  moodledata:
+  blocks:
+  local:
+
+networks:
+  database:
+    external: true
+    name: ${MOODLE_DB_NETWORK:?Set the existing private database network}

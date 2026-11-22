@@ -1,196 +1,57 @@
-# MoodleKit Docker 🚀
+# Moodle on Coolify
 
-**Production-Grade, 1-Click Multi-Tenant Moodle Cloud Stack** powered by Docker, Caddy, MariaDB, and Redis.
+One Moodle 5.3.1 image with PHP 8.4 FPM, Nginx, and support for MariaDB 11.4 or PostgreSQL 17. Deploy one application per site. External, host-based Nginx owns HTTPS. This project contains Moodle core only. It is intended for a staging rollout and restore rehearsal before production use.
 
-Designed for high-traffic academies, university clusters, and multi-domain LMS hosting with complete resource separation, automated SSL, isolated background cron workers, web-based plugin installation support, and 1-click disaster recovery.
+## Set up two sites
 
----
+1. Create a private Docker network on the deployment server, for example `docker network create moodle-db-private`. Attach the Coolify-managed database to that network with a stable internal hostname. Use a persistent network configuration on the database resource and verify connectivity after recreating it. Keep the database port private.
+2. Create an empty database and a user scoped to it for each site. Use UTF-8 for PostgreSQL and `utf8mb4_unicode_ci` for MariaDB. For PostgreSQL set `MOODLE_DB_TYPE=pgsql` and `MOODLE_DB_PORT=5432`.
+3. Create one Git-backed Docker Compose application per site in Coolify. Select this project branch, root base directory, and `/compose.yaml`. Use the settings from `.env.example` in each application. Assign each site its own URL, loopback port, database name, user, and password. For example, use ports 18081 and 18082. Compose scopes volumes to each application. Leave the application domain unset in Coolify when using the external Nginx route.
+4. Deploy. From the application terminal run the following command once for an empty database. Use a strong password and avoid placing it in shell history. For a restored database, also restore the corresponding files and run the upgrade procedure when applicable.
 
-## 🏗️ Architecture Overview
+   ```bash
+   read -rsp 'Moodle admin password: ' moodle_admin_password
+   echo
+   moodle-cli install --agree-license --fullname='Example College' \
+     --shortname='Example' --adminuser=admin --adminpass="$moodle_admin_password"
+   unset moodle_admin_password
+   ```
 
-```
-                          [ Incoming HTTPS Traffic ]
-                                      │
-                                      ▼
-             ┌──────────────────────────────────────────────────┐
-             │                Caddy Web Server                  │
-             │   - Automatic Let's Encrypt / ZeroSSL TLS        │
-             │   - Multi-Domain Dynamic Routing (sites.d/*.caddy)│
-             │   - Internal X-Accel-Redirect (Moodledata Guard) │
-             │   - Gzip & Zstandard Fast Edge Compression       │
-             └────────┬────────────────────────────────┬────────┘
-                      │                                │
-        Domain A      │                  Domain B      │
-        (e.g. academy.org)               (e.g. school.net)
-                      ▼                                ▼
-     ┌────────────────────────────────┐ ┌────────────────────────────────┐
-     │   Tenant A: moodle-app-acad    │ │   Tenant B: moodle-app-sch     │
-     │   - PHP 8.3 FPM (OPcache JIT)  │ │   - PHP 8.3 FPM (OPcache JIT)  │
-     │   - Writable Plugin Subtrees   │ │   - Writable Plugin Subtrees   │
-     │   - Moodle 5.2 (public/ router)│ │   - Moodle 4.5 (LTS Classic)   │
-     └────────────────┬───────────────┘ └────────────────┬───────────────┘
-                      │                                  │
-     ┌────────────────┴───────────────┐ ┌────────────────┴───────────────┐
-     │  Tenant A Cron Worker (acad)   │ │  Tenant B Cron Worker (sch)    │
-     │  - Dedicated background daemon │ │  - Dedicated background daemon │
-     │  - Non-blocking 1m task queue  │ │  - Non-blocking 1m task queue  │
-     └────────────────┬───────────────┘ └────────────────┬───────────────┘
-                      │                                  │
-                      └────────────────┬─────────────────┘
-                                       │
-                      ┌────────────────┴────────────────┐
-                      │                                 │
-                      ▼                                 ▼
-       ┌──────────────────────────────┐  ┌──────────────────────────────┐
-       │   Shared MariaDB 11.4 Engine │  │      Shared Redis 7 Cache    │
-       │   - Isolated DB per tenant   │  │   - MUC Application Cache    │
-       │   - Dedicated credentials    │  │   - Redis Session Storage    │
-       │   - Tuned InnoDB Buffer Pool │  │   - Tenant Key Prefixing     │
-       └──────────────────────────────┘  └──────────────────────────────┘
+5. From the host, check the app endpoint with `curl -f http://127.0.0.1:18081/_health`. The endpoint checks Nginx and PHP-FPM. Verify database readiness separately by signing into Moodle.
+6. Add one Coolify Scheduled Task per application, targeting the `moodle` service with command `moodle-cli cron` and schedule `* * * * *`. The wrapper skips overlapping cron runs. Check the first execution in Coolify. Set the timeout to cover the site's longest expected cron run.
+7. Set a PHP worker limit and CPU and memory limits per instance. The supplied values are staging defaults. Tune them against real worker RSS and peak quiz load on the shared host. If sharing Redis, set the optional `MOODLE_REDIS_*` settings for sessions. Session keys use a site-specific prefix. Configure a separate per-site key prefix if also using Redis for Moodle application caches.
+
+## External Nginx
+
+Add this to the site's existing HTTPS vhost. Keep its TLS certificate and HTTP-to-HTTPS redirect in the external Nginx configuration.
+
+```nginx
+client_max_body_size 272m;
+
+location / {
+    proxy_pass http://127.0.0.1:18081;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_read_timeout 320s;
+}
 ```
 
----
+Use the second site's loopback port for its vhost. Reload external Nginx after checking `nginx -t`.
 
-## 🌟 Key Features & Engineering Highlights
+## Plugins
 
-| Feature | Description |
-| :--- | :--- |
-| 🏢 **Multi-Tenant & Multi-Domain** | Host unlimited Moodle tenants on unique domains (`learn.company.com`, `academy.org`) with zero friction. |
-| 🔒 **Automatic SSL via Caddy** | Caddy handles automated Let's Encrypt / ZeroSSL TLS certificates and HTTP-to-HTTPS redirection dynamically. |
-| ⚡ **Server Load Separation** | Interactive web requests (PHP-FPM) are completely separated from heavy background cron tasks (dedicated background worker container). Cron never slows down student quizzes or grading! |
-| 🛡️ **Non-Executable `moodledata`** | Dataroot is placed outside the web document root and protected by Caddy internal `X-Accel-Redirect` / `X-Sendfile`. Direct HTTP access is blocked (403 Forbidden). |
-| 🔌 **1-Click Web Plugin Installer** | Plugin directories (`mod`, `blocks`, `theme`, `local`, `auth`, `enrol`, etc.) are owned by `www-data` with proper permissions so administrators can install and update plugins directly from the Moodle Web UI. |
-| 🚀 **High-Performance Redis Engine** | Built-in Redis 7 container for high-speed sessions (`\core\session\redis`) and MUC (Moodle Universal Cache) with tenant isolation. |
-| 🗄️ **One Shared DB, Site-Only Extensible** | Single tuned database server (MariaDB 11.4) hosting isolated databases and users per tenant. Adding a tenant requires zero DB restarts. |
-| 💾 **Structured Persistence** | Clear directory layout for persistent code, moodledata, TLS certificates, database tables, and Redis snapshots. |
-| 📦 **Atomic Backup & 1-Click Restore** | Streamed database dump + moodledata snapshot (excluding temporary caches) bundled with metadata into a single `.tar.gz` archive. |
-| 🎛️ **RAM Auto-Tuning** | Dynamic hardware detection calculating optimal MariaDB buffer pool, Redis memory, and PHP-FPM worker limits. |
+Moodle administrators can deploy **block** and **local** plugins from the web installer. The image patches the central plugin manager to enforce the allowlist and grants PHP write access only to these two plugin roots. Image-provided entries in those roots are root-owned. Dashboard-installed plugins persist in separate per-site Compose volumes. Only trusted Moodle admins should have this access, because a plugin is executable PHP.
 
----
+For file-based installation, put the approved plugin directory under its regular location relative to Moodle's `public/` directory in the build context. For example, place a new theme at `plugins/theme/example/` or a module at `plugins/mod/example/`, commit it, deploy the candidate and run the CLI upgrade. Keep site-specific file-based plugins on the image branch used by that site. A name collision between an existing dashboard-installed plugin and a newly image-managed plugin stops container startup so the operator can reconcile the files before retrying.
 
-## 🚀 Quickstart: 1-Click Installation
+## Backups, upgrades and recovery
 
-### Option A: Interactive Wizard
-```bash
-./easy-install.py
-```
-Follow the interactive prompts to set your email, choose Moodle version (5.2 or 4.5), specify your domain, and provision your first tenant.
+- Use the standalone Coolify database resource's scheduled database backups with offsite retention. Back up this application's three volumes as well. Use Coolify volume backups where available on your installation, or a host backup job. Verify a restore into a disposable application.
+- To adopt a Moodle patch, set `MOODLE_TAG` to the explicit upstream release tag. Build and exercise it on staging. Use manual deployments for production changes. Preserve a reference to the exact previous image or build inputs and capture the matching database and volume backups before the upgrade.
+- Pause the app's Coolify cron, run `moodle-cli maintenance --enable`, and block public traffic at the external proxy during the upgrade. Take the coordinated backups while cron and user writes are paused. Deploy, run `moodle-cli upgrade --non-interactive` once, and inspect the output. On success, run `moodle-cli maintenance --disable`, reopen proxy traffic and resume cron.
+- For a failed schema upgrade, restore the previous image, database, and matching volumes together. Keep the site in maintenance until login, a course page, file access, and cron pass.
 
-### Option B: Scripted 1-Click Command
-```bash
-./easy-install.py \
-  --sitename academy.example.com \
-  --slug academy \
-  --email admin@example.com \
-  --moodle-version 5.2 \
-  --fullname "Global Learning Academy"
-```
+## Isolation check
 
----
-
-## 🛠️ CLI Management (`moodlekit-docker`)
-
-The `moodlekit-docker` CLI tool provides full lifecycle control over your multi-tenant cluster:
-
-### 1. Core Infrastructure
-```bash
-# Initialize core services (Caddy, MariaDB, Redis)
-./moodlekit-docker init -e admin@example.com
-
-# Check status of core stack and all tenant sites
-./moodlekit-docker status
-
-# Re-tune memory allocation based on server RAM (balanced | conservative | aggressive)
-./moodlekit-docker tune --mode balanced
-```
-
-### 2. Tenant Site Management
-```bash
-# Create a new tenant site with custom domain
-./moodlekit-docker site create myschool \
-  --domain myschool.example.com \
-  --moodle-version 5.2 \
-  --fullname "My School LMS" \
-  --admin-user admin \
-  --admin-pass "SecretPass123!#"
-
-# List all active tenant sites, domains, and health
-./moodlekit-docker site list
-
-# Execute any command inside a tenant container (as www-data)
-./moodlekit-docker site exec myschool -- php /var/www/html/admin/cli/purge_caches.php
-
-# Trigger immediate Moodle cron for a tenant
-./moodlekit-docker site cron myschool
-
-# Install a plugin via CLI URL or ZIP
-./moodlekit-docker site plugin myschool install https://moodle.org/plugins/download.php/...
-
-# Remove a tenant site (cleanly teardown containers, route, and DB)
-./moodlekit-docker site remove myschool
-```
-
-### 3. Backup & Disaster Recovery
-```bash
-# Create an atomic backup archive of a tenant
-./moodlekit-docker site backup myschool
-# Output: backups/myschool/backup_myschool_YYYYMMDD_HHMMSS.tar.gz
-
-# 1-Click restore into a new or existing tenant
-./moodlekit-docker site restore newschool backups/myschool/backup_myschool_20260824_120000.tar.gz \
-  --domain newschool.example.com
-```
-
----
-
-## 📂 Persistent Directory Structure
-
-```
-.
-├── docker/
-│   ├── Dockerfile                 # Production PHP 8.3 FPM image
-│   ├── entrypoint.sh              # Application bootstrap & permission fixer
-│   ├── cron-entrypoint.sh         # Dedicated background worker daemon
-│   ├── compose.core.yml           # Core infra (Caddy, MariaDB, Redis)
-│   ├── conf/
-│   │   ├── caddy/
-│   │   │   ├── Caddyfile          # Master reverse proxy configuration
-│   │   │   ├── moodle_common.caddy# Reusable security & FastCGI snippet
-│   │   │   └── sites.d/           # Dynamic per-tenant routes (*.caddy)
-│   │   ├── mariadb/my.cnf         # Tuned InnoDB buffer pool & UTF8mb4
-│   │   ├── php/                   # Tuned php.ini, opcache.ini, fpm-pool.conf
-│   │   └── redis/redis.conf       # LRU eviction & AOF persistence
-│   └── templates/                 # Production config.php and compose templates
-├── data/
-│   ├── caddy/                     # Automated SSL certificates & ACME state
-│   ├── db/                        # Persistent MariaDB data directory
-│   └── redis/                     # Persistent Redis snapshots
-├── sites/
-│   └── <tenant_slug>/
-│       ├── code/                  # Moodle PHP codebase & installed plugins
-│       ├── moodledata/            # Moodle files (filedir, trashdir)
-│       ├── compose.yml            # Site-specific app + cron compose
-│       └── meta.json              # Tenant metadata
-├── backups/                       # Local compressed backup archives
-├── moodlekit-docker.py            # Main Multi-Tenant Python Orchestrator
-└── easy-install.py                # 1-Click Bootstrap Wizard
-```
-
----
-
-## 🔒 Security & Optimization Defaults
-
-- **OPcache JIT**: Enabled (`opcache.jit=tracing`, `opcache.jit_buffer_size=64M`, `opcache.max_accelerated_files=20000`).
-- **PHP Limits**: `memory_limit=512M`, `max_input_vars=10000`, `upload_max_filesize=512M`, `post_max_size=512M`.
-- **Database**: MariaDB 11.4 with `utf8mb4_unicode_ci` collation, `innodb_file_per_table=1`, and transactional read threads.
-- **Moodledata Guard**: Zero direct web access; internal file streaming handled by Caddy's `@dataroot` block and Moodle's `X-Accel-Redirect`.
-- **Slash Arguments**: Native FastCGI `PATH_INFO` splitting supported for Moodle 4.x and Moodle 5.x `r.php` front controllers.
-
----
-
-## 🧪 Testing
-
-Run the built-in automated test suite:
-```bash
-python3 tests/test_docker_orchestrator.py
-```
+Deploy both test apps on the same host. Verify their separate loopback routes and login pages. Install a block or local plugin on one and confirm it persists after redeploy and is absent from the second. Check that a web upload of another plugin type is rejected. Run cron and restore or upgrade on one site, and verify the other continues serving.

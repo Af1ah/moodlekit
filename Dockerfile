@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
     && docker-php-ext-configure ldap --with-libdir="lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)" \
     && docker-php-ext-install -j"$(nproc)" \
-       bcmath exif gd intl ldap mysqli opcache pcntl pgsql soap sodium zip \
+       bcmath exif gd intl ldap mysqli opcache pcntl pdo_mysql pdo_pgsql pgsql soap sodium zip \
     && pecl install redis-6.2.0 && docker-php-ext-enable redis \
     && rm -rf /var/lib/apt/lists/* /tmp/pear
 
@@ -31,6 +31,7 @@ RUN rm -f /tmp/moodle-plugins/.gitkeep \
     && mkdir -p public/blocks public/local /run/php \
     && rm /etc/nginx/sites-enabled/default
 
+COPY docker/install-state.php /usr/local/share/moodle/install-state.php
 COPY docker/config.php /opt/moodle/config.php
 COPY docker/moodle.ini /usr/local/etc/php/conf.d/99-moodle.ini
 COPY docker/fpm.conf /usr/local/etc/php-fpm.d/zzz-moodle.conf

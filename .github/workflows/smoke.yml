@@ -17,6 +17,10 @@ jobs:
       matrix:
         database: [mariadb, pgsql]
     env:
+      MOODLE_AUTO_INSTALL: 1
+      MOODLE_ADMIN_PASSWORD: 'CiTest#Only93'
+      MOODLE_SITE_FULLNAME: Moodle CI
+      MOODLE_SITE_SHORTNAME: CI
       MOODLE_URL: http://127.0.0.1:18081
       MOODLE_HTTP_PORT: 18081
       MOODLE_DB_NETWORK: moodle-ci
@@ -48,8 +52,6 @@ jobs:
         shell: bash
         run: |
           test "$(docker inspect --format '{{.State.Health.Status}}' moodle-db)" = healthy
-          docker compose exec -T moodle moodle-cli install --agree-license \
-            --fullname='Moodle CI' --shortname='CI' --adminpass='CiTest#Only93'
           curl --fail --silent http://127.0.0.1:18081/login/index.php | grep 'Moodle CI' >/dev/null
           docker compose exec -T moodle gosu www-data test -w /opt/moodle/public/blocks
           docker compose exec -T moodle gosu www-data test -w /opt/moodle/public/local
@@ -57,7 +59,7 @@ jobs:
           docker compose exec -T moodle gosu www-data test ! -w /opt/moodle/public/blocks/html
           docker compose exec -T moodle moodle-cli upgrade --non-interactive
           docker compose exec -T moodle gosu www-data mkdir /opt/moodle/public/local/ci_persistence
-          docker compose up --force-recreate --wait --wait-timeout 120
+          MOODLE_ADMIN_PASSWORD= docker compose up --force-recreate --wait --wait-timeout 120
           docker compose exec -T moodle test -d /opt/moodle/public/local/ci_persistence
       - name: Collect logs
         if: failure()

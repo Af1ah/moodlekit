@@ -63,4 +63,11 @@ for type in blocks local; do
     mv -fT "$manifest_tmp" "$manifest"
 done
 
+case "${MOODLE_AUTO_INSTALL:-0}" in
+    0) ;;
+    1) moodle-cli auto-install ;;
+    *) echo "MOODLE_AUTO_INSTALL must be 0 or 1" >&2; exit 1 ;;
+esac
+
+unset MOODLE_ADMIN_PASSWORD
 exec "$@"

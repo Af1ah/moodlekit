@@ -7,7 +7,18 @@ One Moodle 5.3.1 image with PHP 8.4 FPM, Nginx, and support for MariaDB 11.4 or 
 1. Create a private Docker network on the deployment server, for example `docker network create moodle-db-private`. Attach the Coolify-managed database to that network with a stable internal hostname. Use a persistent network configuration on the database resource and verify connectivity after recreating it. Keep the database port private.
 2. Create an empty database and a user scoped to it for each site. Use UTF-8 for PostgreSQL and `utf8mb4_unicode_ci` for MariaDB. For PostgreSQL set `MOODLE_DB_TYPE=pgsql` and `MOODLE_DB_PORT=5432`.
 3. Create one Git-backed Docker Compose application per site in Coolify. Select this project branch, root base directory, and `/compose.yaml`. Use the settings from `.env.example` in each application. Assign each site its own URL, loopback port, database name, user, and password. For example, use ports 18081 and 18082. Compose scopes volumes to each application. Leave the application domain unset in Coolify when using the external Nginx route.
-4. Deploy. From the application terminal run the following command once for an empty database. Use a strong password and avoid placing it in shell history. For a restored database, also restore the corresponding files and run the upgrade procedure when applicable.
+4. To install automatically on first deploy, set the following Coolify runtime environment variables. Use a unique password for any public site. For a disposable test behind restricted access, you can set the password to `Admin@123`.
+
+   | Setting | Value |
+   |---|---|
+   | `MOODLE_AUTO_INSTALL` | `1` |
+   | `MOODLE_ADMIN_PASSWORD` | Initial password for the `admin` account |
+   | `MOODLE_SITE_FULLNAME` | Full site name |
+   | `MOODLE_SITE_SHORTNAME` | Short site name |
+
+   Startup waits for the database and runs the Moodle installer only on an empty schema. A restart leaves the installed database and admin password intact. If tables exist and the installation looks incomplete, startup stops for operator review. After the first successful login, remove the initial password from Coolify and keep the actual password in your password manager.
+
+   For a manual installation, leave `MOODLE_AUTO_INSTALL=0`, deploy, and run the following command once for an empty database. Use a strong password and avoid placing it in shell history. For a restored database, also restore the corresponding files and run the upgrade procedure when applicable.
 
    ```bash
    read -rsp 'Moodle admin password: ' moodle_admin_password

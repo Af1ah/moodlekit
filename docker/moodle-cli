@@ -4,6 +4,7 @@ command="${1:?Use install, upgrade, maintenance, cron, or purge-caches}"
 shift
 
 case "$command" in
+    auto-install) script=install_database.php ;;
     install) script=install_database.php ;;
     upgrade) script=upgrade.php ;;
     maintenance) script=maintenance.php ;;
@@ -19,4 +20,21 @@ if [[ "$command" == cron ]]; then
 else
     flock 9
 fi
+if [[ "$command" == auto-install ]]; then
+    state="$(gosu www-data php /usr/local/share/moodle/install-state.php)"
+    if [[ "$state" == installed ]]; then
+        echo "Moodle is already installed. Skipping first-run setup."
+        exit 0
+    fi
+    if [[ "$state" != empty || -z "${MOODLE_ADMIN_PASSWORD:-}" ]]; then
+        echo "Set MOODLE_ADMIN_PASSWORD to initialize the empty Moodle database." >&2
+        exit 1
+    fi
+    set -- --agree-license \
+        --fullname="${MOODLE_SITE_FULLNAME:-Moodle}" \
+        --shortname="${MOODLE_SITE_SHORTNAME:-Moodle}" \
+        --adminuser=admin --adminpass="$MOODLE_ADMIN_PASSWORD"
+fi
+
+unset MOODLE_ADMIN_PASSWORD
 exec gosu www-data php "/opt/moodle/admin/cli/$script" "$@"

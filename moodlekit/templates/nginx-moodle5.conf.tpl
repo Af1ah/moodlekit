@@ -76,19 +76,28 @@ server {
 
     # ── Moodle 5.x Router: all non-file requests → r.php ─────────────────────
     location / {
-        try_files $uri $uri/ /r.php?$args;
+        try_files $uri $uri/ /r.php$is_args$args;
     }
 
     # ── PHP handler with PATH_INFO for slash-arguments ────────────────────────
     # e.g. /styles.php/boost/1234567890/all
     location ~ \.php(/|$) {
         fastcgi_split_path_info  ^(.+\.php)(/.*)$;
+
+        # try_files clears the split PATH_INFO, so preserve it first.
+        set $path_info $fastcgi_path_info;
+
+        # Existing scripts execute directly. Virtual .php routes must still
+        # reach Moodle's front controller (required by Moodle 5.3 checks).
+        try_files $fastcgi_script_name $fastcgi_script_name/ /r.php$is_args$args;
+
         fastcgi_pass             unix:{{FPM_SOCK}};
         include                  fastcgi_params;
 
         # Essential for Moodle 5.x router — use realpath_root not document_root
         fastcgi_param SCRIPT_FILENAME  $realpath_root$fastcgi_script_name;
-        fastcgi_param PATH_INFO        $fastcgi_path_info;
+        fastcgi_param DOCUMENT_ROOT    $realpath_root;
+        fastcgi_param PATH_INFO        $path_info;
         fastcgi_param SCRIPT_NAME      $fastcgi_script_name;
 
         # Timeouts & buffers
@@ -100,16 +109,19 @@ server {
         fastcgi_busy_buffers_size 64k;
     }
 
-    # ── Login rate limiting (5 req/min per IP) ────────────────────────────────
-    location = /login/index.php {
-        limit_req zone=moodle_login burst=3 nodelay;
-        limit_req_status 429;
-        # Still needs PHP handler
-        fastcgi_split_path_info  ^(.+\.php)(/.*)$;
-        fastcgi_pass             unix:{{FPM_SOCK}};
-        include                  fastcgi_params;
-        fastcgi_param SCRIPT_FILENAME  $realpath_root$fastcgi_script_name;
-        fastcgi_param PATH_INFO        $fastcgi_path_info;
+    # Cache only real static files. Moodle 5.3 also has virtual asset routes
+    # ending in .js, .svg, .woff2, and similar extensions, so missing files
+    # must fall through to r.php instead of returning a direct 404.
+    location ~* \.(?:avif|bmp|gif|ico|jpe?g|png|svg|webp|woff2?|ttf|eot)$ {
+        try_files $uri $uri/ /r.php$is_args$args;
+        expires 30d;
+        access_log off;
+    }
+
+    location ~* \.(?:css|js|mjs|map)$ {
+        try_files $uri $uri/ /r.php$is_args$args;
+        expires 7d;
+        access_log off;
     }
 
     # ── X-Accel-Redirect: internal file serving for moodledata ───────────────
@@ -117,7 +129,5 @@ server {
         internal;
         alias {{MOODLEDATA_DIR}}/;
     }
-
-    # Static assets caching removed as per user request.
 
 }

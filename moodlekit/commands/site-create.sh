@@ -817,14 +817,18 @@ _configure_cron() {
     local lock_file="/tmp/moodlekit-${slug}.lock"
 
     local cron_file="/etc/cron.d/moodlekit-${slug}"
+    local cron_log="/var/log/moodlekit/${slug}-cron.log"
     mkdir -p /var/log/moodlekit
+    touch "${cron_log}"
+    chown www-data:www-data "${cron_log}"
+    chmod 0640 "${cron_log}"
     cat > "${cron_file}" << CRONFILE
 # MoodleKit cron — ${slug} — stagger offset: ${offset}s
 # Generated: $(date)
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 
-* * * * * www-data sleep ${offset} && flock -n ${lock_file} /usr/bin/php${PHP_VERSION} ${cron_php} >> /var/log/moodlekit/${slug}-cron.log 2>&1
+* * * * * www-data sleep ${offset} && flock -n ${lock_file} /usr/bin/php${PHP_VERSION} ${cron_php} >> ${cron_log} 2>&1
 CRONFILE
     chmod 644 "${cron_file}"
     register_rollback "rm -f '${cron_file}'"
@@ -927,6 +931,17 @@ _configure_task_processing() {
         # Set cron keepalive to 0 (don't run indefinitely — each cron run exits)
         sudo -u www-data "${php_cli}" "${admin_cli}/cfg.php" \
             --name=task_keepalive --set=0 2>&1 | tee -a "${_LOG_FILE}" || true
-        ok "Task processing configured"
+
+        # Use account-based login protection. A low shared-IP Nginx limit can
+        # block an entire school or campus behind one NAT address.
+        sudo -u www-data "${php_cli}" "${admin_cli}/cfg.php" \
+            --name=lockoutthreshold --set=10 2>&1 | tee -a "${_LOG_FILE}" || true
+        sudo -u www-data "${php_cli}" "${admin_cli}/cfg.php" \
+            --name=lockoutwindow --set=1800 2>&1 | tee -a "${_LOG_FILE}" || true
+        sudo -u www-data "${php_cli}" "${admin_cli}/cfg.php" \
+            --name=lockoutduration --set=1800 2>&1 | tee -a "${_LOG_FILE}" || true
+        sudo -u www-data "${php_cli}" "${admin_cli}/cfg.php" \
+            --name=perfdebug --set=0 2>&1 | tee -a "${_LOG_FILE}" || true
+        ok "Task processing and production login protection configured"
     fi
 }

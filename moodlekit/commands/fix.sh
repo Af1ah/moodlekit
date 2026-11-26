@@ -607,12 +607,16 @@ _fix_cron() {
     rm -f "/tmp/moodlekit-${slug}.lock" "/tmp/moodle-${slug}.lock"
     
     if [[ -f "${admin_cli}/cron.php" ]]; then
+        local cron_log="/var/log/moodlekit/${slug}-cron.log"
         mkdir -p /var/log/moodlekit
+        touch "${cron_log}"
+        chown www-data:www-data "${cron_log}"
+        chmod 0640 "${cron_log}"
         cat > "${cron_file}" << CRONF
 # MoodleKit cron — ${slug}
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
-* * * * * www-data flock -n /tmp/moodle-${slug}.lock ${php_cli} ${admin_cli}/cron.php >> /var/log/moodlekit/${slug}-cron.log 2>&1
+* * * * * www-data flock -n /tmp/moodle-${slug}.lock ${php_cli} ${admin_cli}/cron.php >> ${cron_log} 2>&1
 CRONF
         chmod 644 "${cron_file}"
         ok "Cron job installed at ${cron_file}"

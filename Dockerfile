@@ -15,7 +15,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 WORKDIR /opt/moodle
-RUN git clone --depth 1 --branch "$MOODLE_TAG" https://github.com/moodle/moodle.git . \
+# A blank build argument from Coolify overrides the ARG default.
+RUN git clone --depth 1 --branch "${MOODLE_TAG:-v5.3.1}" https://github.com/moodle/moodle.git . \
     && rm -rf .git
 COPY plugins/ /tmp/moodle-plugins/
 COPY docker/apply-plugin-policy.php /tmp/

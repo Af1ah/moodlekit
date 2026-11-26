@@ -5,13 +5,15 @@ One Moodle 5.3.1 image with PHP 8.4 FPM, Nginx, and support for MariaDB 11.4 or 
 ## Set up two sites
 
 1. Create a private Docker network on the deployment server, for example `docker network create moodle-db-private`. Attach the Coolify-managed database to that network with a stable internal hostname. Use a persistent network configuration on the database resource and verify connectivity after recreating it. Keep the database port private.
-2. Create an empty database and a user scoped to it for each site. Use UTF-8 for PostgreSQL and `utf8mb4_unicode_ci` for MariaDB. For PostgreSQL set `MOODLE_DB_TYPE=pgsql` and `MOODLE_DB_PORT=5432`.
+2. Run `bash docker/create-site-env.sh` once and enter the client name. It writes a private `.env` with a generated 10-character password. For example, `ariise` maps to database `ariise_db` and user `ariise_user`. Provision an empty database and a user scoped to it with those names and the generated password. Use UTF-8 for PostgreSQL and `utf8mb4_unicode_ci` for MariaDB. The table prefix defaults to `mdl_`.
 3. Create one Git-backed application per site in Coolify. Select the `moodle-coolify` branch and base directory `/`. Run Smart Scan and select **Compose** with `/compose.yaml`. Review and import the detected `.env.example` before continuing. For an existing application, load the updated Compose file to pick up its fallback values.
 
-   Enter the site's database name, user, and password. The default database hostname is `moodle-db` on the external Docker network `moodle-db-private`. Override either value if your database uses different names. Leave the database port blank to use the selected driver's default.
+   Copy the two entries from the generated `.env` into Coolify’s Environment Variables Developer view alongside any site overrides. Existing deployments can continue to set `MOODLE_DB_NAME`, `MOODLE_DB_USER`, and `MOODLE_DB_PASSWORD` explicitly. For PostgreSQL, set `MOODLE_DB_TYPE=pgsql`.
 
-   The first site defaults to loopback port `18081`. Give each additional site its own port, database, user, and password. Compose scopes volumes to each application. Leave the application domain unset in Coolify when using external Nginx.
-4. First-deploy installation is enabled by default. For a local test, leave `MOODLE_URL` and `MOODLE_ADMIN_PASSWORD` blank. Compose uses the site's loopback port for the URL, and Moodle initializes `admin` with `Admin@123`. Keep the test off the public Nginx routes. Before publishing it, change the password in Moodle.
+   The default database hostname is `moodle-db` on the external Docker network `moodle-db-private`. Override either value if your database uses different names. Leave the database port blank to use the selected driver's default.
+
+   The first site defaults to loopback port `18081`. Give each additional site its own client name, port, and generated password. Compose scopes volumes to each application. Leave the application domain unset in Coolify when using external Nginx.
+4. First-deploy installation initializes the `admin` account with `M00de123#` unless you set `MOODLE_ADMIN_PASSWORD`. For a local test, leave `MOODLE_URL` blank to use the loopback URL. Change the initial password in Moodle before exposing the site.
 
    For a public site, set `MOODLE_URL` to the final HTTPS URL and supply a unique `MOODLE_ADMIN_PASSWORD` before the first deploy. Enter the same hostname in DNS and in the external Nginx HTTPS virtual host. The image reads the URL and database settings into `/opt/moodle/config.php` from the runtime environment.
 

@@ -17,8 +17,8 @@ services:
       MOODLE_DB_TYPE: ${MOODLE_DB_TYPE:-mariadb}
       MOODLE_DB_HOST: ${MOODLE_DB_HOST:-moodle-db}
       MOODLE_DB_PORT: ${MOODLE_DB_PORT:-}
-      MOODLE_DB_NAME: ${MOODLE_DB_NAME:?Set the database name}
-      MOODLE_DB_USER: ${MOODLE_DB_USER:?Set the database user}
+      MOODLE_DB_NAME: ${MOODLE_DB_NAME:-${MOODLE_CLIENT_NAME:?Set the client name}_db}
+      MOODLE_DB_USER: ${MOODLE_DB_USER:-${MOODLE_CLIENT_NAME:?Set the client name}_user}
       MOODLE_DB_PASSWORD: ${MOODLE_DB_PASSWORD:?Set the database password}
       MOODLE_DB_PREFIX: ${MOODLE_DB_PREFIX:-mdl_}
       MOODLE_REDIS_HOST: ${MOODLE_REDIS_HOST:-}

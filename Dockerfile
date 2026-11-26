@@ -1,5 +1,4 @@
 FROM php:8.4-fpm-bookworm
-ARG MOODLE_TAG=v5.3.1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl git gosu nginx rsync supervisor unzip util-linux \
@@ -15,16 +14,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 WORKDIR /opt/moodle
+ARG MOODLE_TAG=v5.3.1
 # A blank build argument from Coolify overrides the ARG default.
 RUN git clone --depth 1 --branch "${MOODLE_TAG:-v5.3.1}" https://github.com/moodle/moodle.git . \
     && rm -rf .git
 COPY plugins/ /tmp/moodle-plugins/
 COPY docker/apply-plugin-policy.php /tmp/
-RUN rm -f /tmp/moodle-plugins/.gitkeep \
+RUN --mount=type=cache,id=moodle-composer,target=/var/cache/composer,sharing=locked \
+    rm -f /tmp/moodle-plugins/.gitkeep \
     && cp -a /tmp/moodle-plugins/. public/ \
     && php /tmp/apply-plugin-policy.php public/lib/classes/plugin_manager.php \
     && php -l public/lib/classes/plugin_manager.php \
-    && COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --classmap-authoritative --no-interaction \
+    && COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_CACHE_DIR=/var/cache/composer composer install --no-dev --classmap-authoritative --no-interaction \
     && rm -rf /tmp/moodle-plugins /tmp/apply-plugin-policy.php \
     && chown -R root:root /opt/moodle && chmod -R go-w /opt/moodle \
     && mkdir -p /opt/plugin-seed \

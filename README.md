@@ -64,6 +64,14 @@ Moodle administrators can deploy **block** and **local** plugins from the web in
 
 For file-based installation, put the approved plugin directory under its regular location relative to Moodle's `public/` directory in the build context. For example, place a new theme at `plugins/theme/example/` or a module at `plugins/mod/example/`, commit it, deploy the candidate and run the CLI upgrade. Keep site-specific file-based plugins on the image branch used by that site. A name collision between an existing dashboard-installed plugin and a newly image-managed plugin stops container startup so the operator can reconcile the files before retrying.
 
+## Routine deployments
+
+In Coolify, set the Moodle environment variables to runtime-only except `MOODLE_TAG`, which the image build uses. In Environment Variables Developer view, add `# coolify: buildtime=false` directly above each runtime-only value. Restart the application after runtime-only changes to reuse its image.
+
+For code changes, leave build caching enabled. The PHP and system dependencies are installed before the Moodle release tag is used. The build also caches Composer downloads when a plugin or Moodle change reruns Composer. A new base image or a cleared builder cache can require a full build.
+
+Keep the existing Coolify application and Compose volumes when redeploying. Moodle files in `moodledata` and dashboard-installed `blocks` and `local` plugins survive container replacement. Moodle core and Git-managed plugins ship in the versioned image, so deploying an update replaces their code and a rollback can restore the previous image. Commit code changes to Git. Keep the database on its existing persistent resource.
+
 ## Backups, upgrades and recovery
 
 - Use the standalone Coolify database resource's scheduled database backups with offsite retention. Back up this application's three volumes as well. Use Coolify volume backups where available on your installation, or a host backup job. Verify a restore into a disposable application.

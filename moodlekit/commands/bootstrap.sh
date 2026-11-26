@@ -54,10 +54,10 @@ cmd_bootstrap() {
             "PHP 8.1 (Moodle 4.5 LTS only)" \
             "Keep Current (${PHP_INSTALLED:-None})"
         case "${php_choice}" in
+            *Keep*) php_ver="${PHP_INSTALLED}" ;;
             *8.4*) php_ver="8.4" ;;
             *8.3*) php_ver="8.3" ;;
             *8.1*) php_ver="8.1" ;;
-            *Keep*) php_ver="${PHP_INSTALLED}" ;;
         esac
         # Fallback if Keep Current was selected but nothing installed
         [[ -z "${php_ver}" ]] && php_ver="8.4"
@@ -324,7 +324,7 @@ _install_php() {
 
     # Skip if correct version already installed
     if command -v "php${php_ver}" &>/dev/null; then
-        ok "PHP ${php_ver} already installed — skipping"
+        ok "PHP ${php_ver} already installed — ensuring FPM and required extensions"
         # Still ensure all extensions are present
     fi
 
@@ -411,33 +411,34 @@ _install_nginx() {
         systemctl enable --now nginx
     fi
 
-    # Remove default site
-    rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
+    # Preserve existing sites, including the distribution's default site.
 
-    # Global Moodle config
-    cat > /etc/nginx/conf.d/10-moodlekit-global.conf << 'NGINXGLOBAL'
-# MoodleKit global Nginx settings
-client_max_body_size    256M;
-client_body_buffer_size 128k;
-server_tokens           off;
-
-keepalive_timeout  65;
-keepalive_requests 100;
-
-# Login brute-force rate limiting (per site via limit_req)
-limit_req_zone $binary_remote_addr zone=moodle_login:10m rate=5r/m;
-limit_req_log_level warn;
-NGINXGLOBAL
-
-    # Enable Gzip in main nginx.conf instead of conf.d to prevent duplicates
-    if [[ -f /etc/nginx/nginx.conf ]]; then
-        sed -i 's/# gzip_vary on;/gzip_vary on;/' /etc/nginx/nginx.conf
-        sed -i 's/# gzip_proxied any;/gzip_proxied any;/' /etc/nginx/nginx.conf
-        sed -i 's/# gzip_comp_level 6;/gzip_comp_level 5;/' /etc/nginx/nginx.conf
-        sed -i 's/# gzip_types /gzip_types /' /etc/nginx/nginx.conf
+    # Follow active includes and add only defaults missing from HTTP scope.
+    # Keep nginx.conf and administrator snippets unchanged.
+    local managed=/etc/nginx/conf.d/10-moodlekit-global.conf
+    local candidate backup=""
+    candidate="$(mktemp /etc/nginx/conf.d/.moodlekit-global.XXXXXX)"
+    if ! python3 "${MOODLEKIT_LIB}/nginx_defaults.py" /etc/nginx/nginx.conf "${managed}" > "${candidate}"; then
+        rm -f "${candidate}"
+        err "Could not inspect existing Nginx configuration; no defaults changed."
+        return 1
     fi
-
-    nginx -t 2>&1
+    if [[ -f "${managed}" ]]; then
+        backup="$(mktemp /etc/nginx/conf.d/.moodlekit-backup.XXXXXX)"
+        cp -p "${managed}" "${backup}"
+    fi
+    chmod 644 "${candidate}"
+    mv "${candidate}" "${managed}"
+    if ! nginx -t 2>&1; then
+        if [[ -n "${backup}" ]]; then
+            mv "${backup}" "${managed}"
+        else
+            rm -f "${managed}"
+        fi
+        err "Nginx validation failed; restored the previous MoodleKit defaults."
+        return 1
+    fi
+    [[ -z "${backup}" ]] || rm -f "${backup}"
     systemctl reload nginx
     ok "Nginx installed and configured"
 }
@@ -448,23 +449,23 @@ NGINXGLOBAL
 _install_redis() {
     local php_ver="$1"
     if [[ -n "${REDIS_INSTALLED:-}" ]]; then
-        ok "Redis already installed — skipping"
+        ok "Redis already installed — preserving existing configuration"
     else
         DEBIAN_FRONTEND=noninteractive apt-get install -y redis-server
-        systemctl enable --now redis-server
+        systemctl enable redis-server
     fi
 
-    # Tune: localhost only, no persistence, LRU eviction
-    local redis_conf="/etc/redis/redis.conf"
-    if [[ -f "${redis_conf}" ]]; then
-        sed -i 's|^bind .*|bind 127.0.0.1 -::1|' "${redis_conf}"
-        grep -q '^maxmemory-policy' "${redis_conf}" \
-            || echo "maxmemory-policy allkeys-lru" >> "${redis_conf}"
-        sed -i 's|^appendonly .*|appendonly no|' "${redis_conf}"
-        sed -i 's|^save |# save |g' "${redis_conf}"
+    # Existing Redis may serve other applications or require persistence/auth.
+    # Never rewrite its settings or restart a healthy service during install.
+    if ! systemctl is-active --quiet redis-server; then
+        if ! systemctl start redis-server; then
+            err "Redis failed to start; existing configuration and data were left unchanged."
+            err "Inspect: journalctl -u redis-server.service -n 80 --no-pager"
+            err "Also inspect the logfile configured in /etc/redis/redis.conf."
+            return 1
+        fi
     fi
-    systemctl restart redis-server
-    ok "Redis installed and tuned (localhost only, allkeys-lru)"
+    ok "Redis service is active (existing settings preserved)"
 }
 
 # ---------------------------------------------------------------------------
